@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:ffi' hide Size;
 import 'package:ffi/ffi.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:win32/win32.dart';
 import '../database_helper.dart';
+import '../models/wallpaper_history.dart';
 import '../widgets/custom_title_bar.dart';
 import '../widgets/wallpaper_list.dart';
 import '../widgets/control_panel.dart';
@@ -41,6 +41,159 @@ class _MainScreenState extends State<MainScreen>
   bool _isLoading = false;
   // 已导入的壁纸列表
   List<Map<String, dynamic>> _wallpapers = [];
+  // 用于强制刷新壁纸列表的 Key
+  int _wallpaperListRefreshKey = 0;
+
+  Future<void> _showErrorDialog(String message) async {
+    if (!mounted) return;
+    await showCupertinoDialog(
+      context: context,
+      builder: (context) => CupertinoAlertDialog(
+        title: const Text('错误'),
+        content: Text(message),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('确定'),
+            onPressed: () => Navigator.pop(context),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showInfoDialog({
+    required String title,
+    required String message,
+  }) async {
+    if (!mounted) return;
+    await showCupertinoDialog(
+      context: context,
+      builder: (context) => CupertinoAlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('确定'),
+            onPressed: () => Navigator.pop(context),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool> _applyWallpaperInternal({
+    required String imagePath,
+    required double brightness,
+    required double contrast,
+    required String selectedMonitor,
+    bool showSuccessDialog = true,
+  }) async {
+    // Basic sanity check; prevents confusing COM errors.
+    final sourceFile = File(imagePath);
+    if (!await sourceFile.exists()) {
+      await _showErrorDialog('文件不存在：$imagePath');
+      return false;
+    }
+
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+      });
+    }
+
+    try {
+      final dbHelper = DatabaseHelper();
+      await dbHelper.saveSettings(imagePath, brightness, contrast);
+
+      var finalImagePath = imagePath;
+      if (brightness != 0.0 || contrast != 0.0) {
+        final processedPath = await compute(
+          processImageInBackground,
+          ImageProcessArgs(imagePath, brightness, contrast),
+        );
+        if (processedPath == null) {
+          throw Exception('图片处理失败');
+        }
+        finalImagePath = processedPath;
+      }
+
+      // Convert paths for Win32.
+      final pathPtr = finalImagePath.toNativeUtf16();
+
+      final int hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+      final bool isInitializedHere = hrInit == S_OK || hrInit == S_FALSE;
+
+      try {
+        final desktopWallpaper = DesktopWallpaper.createInstance();
+
+        // Resolve monitor device path.
+        var resolvedMonitor = selectedMonitor;
+        if (!_monitors.containsKey(resolvedMonitor)) {
+          resolvedMonitor = '所有显示器';
+        }
+
+        final monitorPath = _monitors[resolvedMonitor];
+        Pointer<Utf16> monitorPtr = nullptr;
+        if (monitorPath != null) {
+          monitorPtr = monitorPath.toNativeUtf16();
+        }
+
+        final hr = desktopWallpaper.setWallpaper(monitorPtr, pathPtr);
+
+        if (monitorPtr != nullptr) {
+          free(monitorPtr);
+        }
+
+        if (SUCCEEDED(hr)) {
+          await dbHelper.saveHistory(
+            imagePath,
+            resolvedMonitor == '所有显示器' ? null : resolvedMonitor,
+            brightness,
+            contrast,
+          );
+
+          if (mounted) {
+            setState(() {
+              _wallpaperListRefreshKey++;
+            });
+          }
+
+          if (showSuccessDialog) {
+            await _showInfoDialog(title: '成功', message: '壁纸应用成功！');
+          }
+          return true;
+        }
+
+        await _showInfoDialog(title: '失败', message: '壁纸应用失败，请重试。');
+        return false;
+      } finally {
+        free(pathPtr);
+        if (isInitializedHere) {
+          CoUninitialize();
+        }
+      }
+    } catch (e) {
+      await _showErrorDialog('发生错误：$e');
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<bool> _quickApplyFromHistory(WallpaperHistory record) async {
+    final monitor = record.monitorName ?? '所有显示器';
+    return _applyWallpaperInternal(
+      imagePath: record.imagePath,
+      brightness: record.brightness,
+      contrast: record.contrast,
+      selectedMonitor: monitor,
+      showSuccessDialog: true,
+    );
+  }
 
   @override
   void initState() {
@@ -286,146 +439,17 @@ class _MainScreenState extends State<MainScreen>
   /// 4. 使用 win32 IDesktopWallpaper 将图片设置为系统桌面壁纸
   Future<void> _applyWallpaper() async {
     if (_selectedImagePath == null) {
-      showCupertinoDialog(
-        context: context,
-        builder: (context) => CupertinoAlertDialog(
-          title: const Text('提示'),
-          content: const Text('请先导入一张图片！'),
-          actions: [
-            CupertinoDialogAction(
-              child: const Text('确定'),
-              onPressed: () => Navigator.pop(context),
-            ),
-          ],
-        ),
-      );
+      await _showInfoDialog(title: '提示', message: '请先导入一张图片！');
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-    });
-
-    try {
-      // 保存当前设置到数据库
-      final dbHelper = DatabaseHelper();
-      await dbHelper.saveSettings(_selectedImagePath!, _brightness, _contrast);
-
-      String finalImagePath = _selectedImagePath!;
-
-      // 如果亮度和对比度有变化，则使用后台线程处理图片
-      if (_brightness != 0.0 || _contrast != 0.0) {
-        final processedPath = await compute(
-          processImageInBackground,
-          ImageProcessArgs(_selectedImagePath!, _brightness, _contrast),
-        );
-
-        if (processedPath != null) {
-          finalImagePath = processedPath;
-        } else {
-          throw Exception('图片处理失败');
-        }
-      }
-
-      // 将路径转换为 UTF-16 格式，供 win32 API 使用
-      final pathPtr = finalImagePath.toNativeUtf16();
-
-      // 尝试初始化 COM，如果已由 Flutter 初始化则复用
-      final int hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-      final bool isInitializedHere = hrInit == S_OK || hrInit == S_FALSE;
-
-      try {
-        // 创建 IDesktopWallpaper 实例
-        final desktopWallpaper = DesktopWallpaper.createInstance();
-
-        // 获取选中的显示器设备路径
-        final monitorPath = _monitors[_selectedMonitor];
-        Pointer<Utf16> monitorPtr = nullptr;
-        if (monitorPath != null) {
-          monitorPtr = monitorPath.toNativeUtf16();
-        }
-
-        // 调用 IDesktopWallpaper 的 SetWallpaper 方法设置壁纸
-        final hr = desktopWallpaper.setWallpaper(monitorPtr, pathPtr);
-
-        // 注意：不调用 desktopWallpaper.release()，避免被 Dart GC 触发 Finalizer 时产生 Double Free
-
-        if (monitorPtr != nullptr) {
-          free(monitorPtr);
-        }
-
-        if (SUCCEEDED(hr)) {
-          // 保存应用历史记录
-          final dbHelper = DatabaseHelper();
-          await dbHelper.saveHistory(
-            _selectedImagePath!,
-            _selectedMonitor == '所有显示器' ? null : _selectedMonitor,
-            _brightness,
-            _contrast,
-          );
-
-          if (mounted) {
-            showCupertinoDialog(
-              context: context,
-              builder: (context) => CupertinoAlertDialog(
-                title: const Text('成功'),
-                content: const Text('壁纸应用成功！'),
-                actions: [
-                  CupertinoDialogAction(
-                    child: const Text('确定'),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            );
-          }
-        } else {
-          if (mounted) {
-            showCupertinoDialog(
-              context: context,
-              builder: (context) => CupertinoAlertDialog(
-                title: const Text('失败'),
-                content: const Text('壁纸应用失败，请重试。'),
-                actions: [
-                  CupertinoDialogAction(
-                    child: const Text('确定'),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            );
-          }
-        }
-      } finally {
-        // 释放内存和 COM 资源
-        free(pathPtr);
-        if (isInitializedHere) {
-          CoUninitialize();
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        showCupertinoDialog(
-          context: context,
-          builder: (context) => CupertinoAlertDialog(
-            title: const Text('错误'),
-            content: Text('发生错误：$e'),
-            actions: [
-              CupertinoDialogAction(
-                child: const Text('确定'),
-                onPressed: () => Navigator.pop(context),
-              ),
-            ],
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
-    }
+    await _applyWallpaperInternal(
+      imagePath: _selectedImagePath!,
+      brightness: _brightness,
+      contrast: _contrast,
+      selectedMonitor: _selectedMonitor,
+      showSuccessDialog: true,
+    );
   }
 
   /// 删除指定的壁纸
@@ -576,15 +600,15 @@ class _MainScreenState extends State<MainScreen>
 
   /// 构建窄屏布局（垂直布局）
   Widget _buildNarrowLayout() {
-    return Padding(
+    // 窄窗口高度不足时，Column 会溢出导致底部面板“看不见”。
+    // 改为可滚动布局，确保控制面板与应用历史始终可达。
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(
         children: [
-          // 图片预览区（隐藏，因为背景已经是全屏预览）
-          const SizedBox.shrink(),
-          const SizedBox(height: 16),
           // 壁纸列表 - 黑色透明风格
           WallpaperListWidget(
+            key: ValueKey(_wallpaperListRefreshKey),
             wallpapers: _wallpapers,
             selectedImagePath: _selectedImagePath,
             onSelect: _selectWallpaper,
@@ -599,6 +623,7 @@ class _MainScreenState extends State<MainScreen>
             monitors: _monitors,
             isLoading: _isLoading,
             selectedImagePath: _selectedImagePath,
+            useSpacer: false,
             onBrightnessChanged: (value) {
               setState(() {
                 _brightness = value;
@@ -621,7 +646,10 @@ class _MainScreenState extends State<MainScreen>
           // 历史记录面板
           SizedBox(
             height: 150,
-            child: MonitorHistoryPanel(imagePath: _selectedImagePath),
+            child: MonitorHistoryPanel(
+              imagePath: _selectedImagePath,
+              onQuickApply: _quickApplyFromHistory,
+            ),
           ),
         ],
       ),
@@ -662,6 +690,7 @@ class _MainScreenState extends State<MainScreen>
                     const SizedBox(height: 16),
                     Expanded(
                       child: WallpaperListWidget(
+                        key: ValueKey(_wallpaperListRefreshKey),
                         wallpapers: _wallpapers,
                         selectedImagePath: _selectedImagePath,
                         onSelect: _selectWallpaper,
@@ -689,6 +718,7 @@ class _MainScreenState extends State<MainScreen>
                     monitors: _monitors,
                     isLoading: _isLoading,
                     selectedImagePath: _selectedImagePath,
+                    useSpacer: true,
                     onBrightnessChanged: (value) {
                       setState(() {
                         _brightness = value;
@@ -712,7 +742,10 @@ class _MainScreenState extends State<MainScreen>
                 // 历史记录面板
                 Expanded(
                   flex: 1,
-                  child: MonitorHistoryPanel(imagePath: _selectedImagePath),
+                  child: MonitorHistoryPanel(
+                    imagePath: _selectedImagePath,
+                    onQuickApply: _quickApplyFromHistory,
+                  ),
                 ),
               ],
             ),

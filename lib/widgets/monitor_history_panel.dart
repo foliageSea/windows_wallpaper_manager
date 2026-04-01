@@ -1,5 +1,4 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 import '../models/wallpaper_history.dart';
 import '../database_helper.dart';
 import 'package:intl/intl.dart';
@@ -8,8 +7,13 @@ import 'package:intl/intl.dart';
 /// 显示当前选中壁纸在哪些显示器上应用过的历史
 class MonitorHistoryPanel extends StatefulWidget {
   final String? imagePath;
+  final Future<bool> Function(WallpaperHistory record)? onQuickApply;
 
-  const MonitorHistoryPanel({super.key, required this.imagePath});
+  const MonitorHistoryPanel({
+    super.key,
+    required this.imagePath,
+    this.onQuickApply,
+  });
 
   @override
   State<MonitorHistoryPanel> createState() => _MonitorHistoryPanelState();
@@ -18,6 +22,7 @@ class MonitorHistoryPanel extends StatefulWidget {
 class _MonitorHistoryPanelState extends State<MonitorHistoryPanel> {
   List<WallpaperHistory> _history = [];
   bool _isLoading = false;
+  bool _isApplying = false;
 
   @override
   void initState() {
@@ -35,26 +40,79 @@ class _MonitorHistoryPanelState extends State<MonitorHistoryPanel> {
 
   Future<void> _loadHistory() async {
     if (widget.imagePath == null) {
-      setState(() {
-        _history = [];
-      });
+      if (mounted) {
+        setState(() {
+          _history = [];
+        });
+      }
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-    });
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+      });
+    }
 
     try {
       final dbHelper = DatabaseHelper();
       final history = await dbHelper.getHistory(widget.imagePath!);
-      setState(() {
-        _history = history;
-      });
+      if (mounted) {
+        setState(() {
+          _history = history;
+        });
+      }
     } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _confirmAndApply(WallpaperHistory record) async {
+    if (widget.onQuickApply == null) return;
+    if (_isApplying) return;
+
+    final shouldApply = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (context) => CupertinoAlertDialog(
+        title: const Text('确认应用'),
+        content: const Text('将按该条记录的显示器与参数快速应用壁纸。'),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('取消'),
+            onPressed: () => Navigator.pop(context, false),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('应用'),
+            onPressed: () => Navigator.pop(context, true),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldApply != true) return;
+
+    if (mounted) {
       setState(() {
-        _isLoading = false;
+        _isApplying = true;
       });
+    }
+
+    try {
+      final ok = await widget.onQuickApply!.call(record);
+      if (ok) {
+        await _loadHistory();
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isApplying = false;
+        });
+      }
     }
   }
 
@@ -100,6 +158,10 @@ class _MonitorHistoryPanelState extends State<MonitorHistoryPanel> {
                   ),
                 ),
                 const Spacer(),
+                if (_isApplying) ...[
+                  const CupertinoActivityIndicator(radius: 8),
+                  const SizedBox(width: 8),
+                ],
                 if (_history.isNotEmpty)
                   Text(
                     '${_history.length} 条记录',
@@ -142,54 +204,60 @@ class _MonitorHistoryPanelState extends State<MonitorHistoryPanel> {
     final monitorName = _getMonitorDisplayName(record);
     final hasAdjustments = record.brightness != 0.0 || record.contrast != 0.0;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: record.monitorName == null
-                  ? CupertinoColors.activeBlue
-                  : CupertinoColors.activeGreen,
-              shape: BoxShape.circle,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: (widget.onQuickApply == null || _isApplying)
+          ? null
+          : () => _confirmAndApply(record),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: record.monitorName == null
+                    ? CupertinoColors.activeBlue
+                    : CupertinoColors.activeGreen,
+                shape: BoxShape.circle,
+              ),
             ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  monitorName,
-                  style: const TextStyle(
-                    color: CupertinoColors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (hasAdjustments)
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    '亮度: ${(record.brightness * 100).toStringAsFixed(0)}%  对比度: ${(record.contrast * 100).toStringAsFixed(0)}%',
-                    style: TextStyle(
-                      color: CupertinoColors.white.withOpacity(0.5),
-                      fontSize: 11,
+                    monitorName,
+                    style: const TextStyle(
+                      color: CupertinoColors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-              ],
+                  if (hasAdjustments)
+                    Text(
+                      '亮度: ${(record.brightness * 100).toStringAsFixed(0)}%  对比度: ${(record.contrast * 100).toStringAsFixed(0)}%',
+                      style: TextStyle(
+                        color: CupertinoColors.white.withOpacity(0.5),
+                        fontSize: 11,
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
-          Text(
-            _formatDateTime(record.appliedAt),
-            style: TextStyle(
-              color: CupertinoColors.white.withOpacity(0.5),
-              fontSize: 12,
+            Text(
+              _formatDateTime(record.appliedAt),
+              style: TextStyle(
+                color: CupertinoColors.white.withOpacity(0.5),
+                fontSize: 12,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

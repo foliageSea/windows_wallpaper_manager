@@ -14,6 +14,7 @@ class ControlPanelWidget extends StatefulWidget {
   final Function(String) onMonitorSelected;
   final VoidCallback onImport;
   final VoidCallback onApply;
+  final bool useSpacer;
 
   const ControlPanelWidget({
     super.key,
@@ -28,6 +29,7 @@ class ControlPanelWidget extends StatefulWidget {
     required this.onMonitorSelected,
     required this.onImport,
     required this.onApply,
+    this.useSpacer = true,
   });
 
   @override
@@ -62,7 +64,7 @@ class _ControlPanelWidgetState extends State<ControlPanelWidget> {
             _buildContrastSlider(),
             const SizedBox(height: 16),
             _buildMonitorSelector(),
-            if (context.findAncestorWidgetOfExactType<Expanded>() != null) ...[
+            if (widget.useSpacer) ...[
               const Spacer(),
               const SizedBox(height: 16),
             ] else ...[
@@ -85,7 +87,9 @@ class _ControlPanelWidgetState extends State<ControlPanelWidget> {
           setState(() {
             // 每次滚动调整 0.01 的步长，dy 为负表示向上滚动
             double delta = pointerSignal.scrollDelta.dy < 0 ? 0.01 : -0.01;
-            widget.onBrightnessChanged((widget.brightness + delta).clamp(-1.0, 1.0));
+            widget.onBrightnessChanged(
+              (widget.brightness + delta).clamp(-1.0, 1.0),
+            );
           });
         }
       },
@@ -104,7 +108,10 @@ class _ControlPanelWidgetState extends State<ControlPanelWidget> {
                     },
             ),
           ),
-          Text(widget.brightness.toStringAsFixed(2), style: const TextStyle(color: CupertinoColors.white)),
+          Text(
+            widget.brightness.toStringAsFixed(2),
+            style: const TextStyle(color: CupertinoColors.white),
+          ),
         ],
       ),
     );
@@ -120,7 +127,9 @@ class _ControlPanelWidgetState extends State<ControlPanelWidget> {
           setState(() {
             // 每次滚动调整 0.01 的步长，dy 为负表示向上滚动
             double delta = pointerSignal.scrollDelta.dy < 0 ? 0.01 : -0.01;
-            widget.onContrastChanged((widget.contrast + delta).clamp(-1.0, 1.0));
+            widget.onContrastChanged(
+              (widget.contrast + delta).clamp(-1.0, 1.0),
+            );
           });
         }
       },
@@ -139,7 +148,10 @@ class _ControlPanelWidgetState extends State<ControlPanelWidget> {
                     },
             ),
           ),
-          Text(widget.contrast.toStringAsFixed(2), style: const TextStyle(color: CupertinoColors.white)),
+          Text(
+            widget.contrast.toStringAsFixed(2),
+            style: const TextStyle(color: CupertinoColors.white),
+          ),
         ],
       ),
     );
@@ -180,9 +192,17 @@ class _ControlPanelWidgetState extends State<ControlPanelWidget> {
                         child: ListView(
                           children: widget.monitors.keys.map((monitor) {
                             return CupertinoListTile(
-                              title: Text(monitor, style: const TextStyle(color: CupertinoColors.white)),
+                              title: Text(
+                                monitor,
+                                style: const TextStyle(
+                                  color: CupertinoColors.white,
+                                ),
+                              ),
                               trailing: widget.selectedMonitor == monitor
-                                  ? const Icon(CupertinoIcons.check_mark, color: CupertinoColors.activeBlue)
+                                  ? const Icon(
+                                      CupertinoIcons.check_mark,
+                                      color: CupertinoColors.activeBlue,
+                                    )
                                   : null,
                               onTap: () {
                                 widget.onMonitorSelected(monitor);
@@ -206,8 +226,15 @@ class _ControlPanelWidgetState extends State<ControlPanelWidget> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(widget.selectedMonitor, style: const TextStyle(color: CupertinoColors.white)),
-                  const Icon(CupertinoIcons.chevron_down, size: 16, color: CupertinoColors.white),
+                  Text(
+                    widget.selectedMonitor,
+                    style: const TextStyle(color: CupertinoColors.white),
+                  ),
+                  const Icon(
+                    CupertinoIcons.chevron_down,
+                    size: 16,
+                    color: CupertinoColors.white,
+                  ),
                 ],
               ),
             ),
